@@ -1,4 +1,4 @@
--- SC FALL | Break a Monster Egg v3
+-- SC FALL | Break a Monster Egg v4
 repeat task.wait() until game:IsLoaded()
 local Players, Run = game:GetService("Players"), game:GetService("RunService")
 local player = Players.LocalPlayer
@@ -27,7 +27,7 @@ local main = Instance.new("Frame", gui)
 main.Position, main.Size = UDim2.new(1, -230, 0, 30), UDim2.fromOffset(200, 280)
 main.BackgroundColor3, main.Active, main.Draggable = BG, true, true
 Instance.new("UICorner", main)
-local title = make("TextLabel", main, 4, 24, "SC FALL | EGG v3", BG)
+local title = make("TextLabel", main, 4, 24, "SC FALL | EGG v4", BG)
 local mini = make("TextButton", main, 30, 22, "SEMBUNYIKAN", OFF)
 local status = make("TextLabel", main, 244, 32, "Siap", BG)
 local list = Instance.new("ScrollingFrame", main)
@@ -150,29 +150,53 @@ local function target(kind)
     end
     return best
 end
-local function hold(position)
-    local char = character()
+local flySpeed = 250
+local function glide(goal)
+    local char, hum, root = character()
     if not char then return end
+    local limit = os.clock() + 25
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances = {char}
-    local front = position + Vector3.new(0, 0, 5)
-    local hit = workspace:Raycast(front + Vector3.new(0, 6, 0), Vector3.new(0, -60, 0), params)
-    local y = hit and hit.Position.Y + 3 or position.Y + 3
-    front = Vector3.new(front.X, y, front.Z)
-    char:PivotTo(CFrame.lookAt(front, Vector3.new(position.X, y, position.Z)))
+    params.RespectCanCollide = true
+    while alive and root.Parent and os.clock() < limit and (state.farm or state.steal) do
+        local delta = Vector3.new(goal.X - root.Position.X, 0, goal.Z - root.Position.Z)
+        if delta.Magnitude < 1.5 then break end
+        local dt = Run.Heartbeat:Wait()
+        local nextPos = root.Position + delta.Unit * math.min(delta.Magnitude, flySpeed * dt)
+        local hit = workspace:Raycast(nextPos + Vector3.new(0, 8, 0), Vector3.new(0, -60, 0), params)
+        local y = root.Position.Y
+        if hit then
+            local ground = hit.Position.Y + hum.HipHeight + root.Size.Y / 2 + 0.5
+            y += math.clamp(ground - y, -4, 4)
+        end
+        local here = Vector3.new(nextPos.X, y, nextPos.Z)
+        char:PivotTo(CFrame.lookAt(here, here + delta.Unit))
+        for _, o in ipairs(char:GetDescendants()) do
+            if o:IsA("BasePart") then o.CanCollide = false end
+        end
+        root.AssemblyLinearVelocity = Vector3.zero
+    end
+    root.AssemblyLinearVelocity = Vector3.zero
 end
--- ke zona rarity pilihan; jelajahi maju kalau zonanya belum pernah dilihat
-local step = 0
+local function hold(position, offset)
+    glide(position + Vector3.new(0, 0, offset or 5))
+    local _, _, root = character()
+    if root then
+        root.CFrame = CFrame.lookAt(root.Position, Vector3.new(position.X, root.Position.Y, position.Z))
+    end
+end
+-- ke zona rarity pilihan; maju terus kalau zonanya belum pernah dilihat
+local advance = 0
 local function travel(picked)
-    local char, _, root = character()
+    local char = character()
     if not char then return end
     for _, name in ipairs(ORDER) do
         local z = picked[name] and zones[name]
         if z then
             status.Text = "Ke zona " .. name
             hold(Vector3.new(z[1], z[2], z[3]))
-            task.wait(1.5)
+            task.wait(1)
             return
         end
     end
@@ -183,14 +207,10 @@ local function travel(picked)
     end
     if not (base and far) then status.Text = "Set Base, lalu jalan ke zona 1" task.wait(2) return end
     local direction = (Vector3.new(far.X, 0, far.Z) - Vector3.new(base.Position.X, 0, base.Position.Z)).Unit
-    step = step % 25 + 1
-    local point = base.Position + direction * (step * 150)
+    advance = advance % 25 + 1
     status.Text = "Mencari zona..."
-    char:PivotTo(CFrame.new(Vector3.new(point.X, far.Y + 15, point.Z)))
-    task.wait(0.1)
-    root.Anchored = true
-    task.wait(1)
-    root.Anchored = false
+    glide(base.Position + direction * (advance * 150))
+    task.wait(0.5)
 end
 local function pickaxe(char)
     for _, box in ipairs({char, player.Backpack}) do
@@ -250,6 +270,13 @@ local function goBase(char)
     if base then char:PivotTo(base) task.wait(0.6) else status.Text = "Set Base dulu" end
 end
 
+local speedInput = make("TextBox", list, count * 32, 28, "", OFF)
+count += 1
+speedInput.PlaceholderText, speedInput.ClearTextOnFocus = "Kecepatan luncur (250)", false
+on(speedInput.FocusLost, function()
+    flySpeed = math.clamp(tonumber(speedInput.Text) or flySpeed, 30, 1000)
+    speedInput.Text = "Kecepatan: " .. flySpeed
+end)
 chooser("Zona / Rarity Telur", eggPick)
 toggle("farm", "Auto Break Egg", function(v)
     if not v then return end
@@ -292,17 +319,31 @@ toggle("steal", "Auto Steal Animal", function(v)
             local pet = char and target("pet")
             if pet then
                 status.Text = "Ambil: " .. pet.name .. " (" .. pet.rarity .. ")"
-                hold(pet.pos)
-                task.wait(0.25)
-                for _, o in ipairs(workspace:GetDescendants()) do
-                    if o:IsA("ProximityPrompt") and not ofPlayer(o) then
-                        local pos = positionOf(o.Parent)
-                        if pos and (pos - pet.pos).Magnitude < 12 and fireproximityprompt then
-                            fireproximityprompt(o)
+                hold(pet.pos, 0)
+                local untilTime = os.clock() + 2.5
+                while state.steal and alive and pet.gui:IsDescendantOf(game) and os.clock() < untilTime do
+                    local _, _, root = character()
+                    local model = pet.part:FindFirstAncestorWhichIsA("Model")
+                    -- cara 1: sentuh hewannya
+                    if root and model and firetouchinterest then
+                        for _, o in ipairs(model:GetDescendants()) do
+                            if o:IsA("TouchTransmitter") and o.Parent:IsA("BasePart") then
+                                firetouchinterest(root, o.Parent, 0)
+                                firetouchinterest(root, o.Parent, 1)
+                            end
                         end
                     end
+                    -- cara 2: tombol di dekat hewan
+                    for _, o in ipairs(workspace:GetDescendants()) do
+                        if o:IsA("ProximityPrompt") and not ofPlayer(o) then
+                            local pos = positionOf(o.Parent)
+                            if pos and (pos - pet.pos).Magnitude < 14 and fireproximityprompt then
+                                fireproximityprompt(o)
+                            end
+                        end
+                    end
+                    task.wait(0.3)
                 end
-                task.wait(math.max(0.3, 0))
                 skip[pet.gui] = os.clock() + 30
                 goBase(char)
             elseif char then
