@@ -1,4 +1,4 @@
--- SC FALL | Break a Monster Egg v2
+-- SC FALL | Break a Monster Egg v3
 repeat task.wait() until game:IsLoaded()
 local Players, Run = game:GetService("Players"), game:GetService("RunService")
 local player = Players.LocalPlayer
@@ -27,7 +27,7 @@ local main = Instance.new("Frame", gui)
 main.Position, main.Size = UDim2.new(1, -230, 0, 30), UDim2.fromOffset(200, 280)
 main.BackgroundColor3, main.Active, main.Draggable = BG, true, true
 Instance.new("UICorner", main)
-local title = make("TextLabel", main, 4, 24, "SC FALL | EGG v2", BG)
+local title = make("TextLabel", main, 4, 24, "SC FALL | EGG v3", BG)
 local mini = make("TextButton", main, 30, 22, "SEMBUNYIKAN", OFF)
 local status = make("TextLabel", main, 244, 32, "Siap", BG)
 local list = Instance.new("ScrollingFrame", main)
@@ -56,57 +56,154 @@ local function character()
     if hum and root then return char, hum, root end
 end
 
----------------- DETEKSI TELUR ----------------
--- telur dikenali dari tulisan di atasnya: "Sun Egg" + rarity
-local wanted, rarities = {}, {}
-local function eggs()
-    local found = {}
+---------------- DETEKSI ----------------
+local Http = game:GetService("HttpService")
+local ORDER = {"Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythic", "Ancient", "Secret",
+    "Divine", "Celestial"}
+local COLOR = {Common = rgb(220, 220, 220), Uncommon = rgb(70, 220, 90), Rare = rgb(50, 140, 255),
+    Epic = rgb(175, 80, 255), Legendary = rgb(255, 160, 20), Mythic = rgb(255, 50, 60),
+    Ancient = rgb(150, 95, 45), Secret = rgb(20, 20, 20), Divine = rgb(255, 225, 40),
+    Celestial = rgb(90, 240, 255)}
+local eggPick, petPick, minIncome = {}, {}, 0
+local zones = {}
+pcall(function() zones = Http:JSONDecode(readfile("scfall_zona.json")) end)
+local UNIT = {k = 1e3, m = 1e6, b = 1e9, t = 1e12, qa = 1e15, qd = 1e15, qn = 1e18, sx = 1e21, sp = 1e24}
+local function number(text)
+    local n, u = text:gsub(",", ""):lower():match("([%d%.]+)%s*(%a*)")
+    return n and tonumber(n) and tonumber(n) * (UNIT[u] or 1) or 0
+end
+local function positionOf(part)
+    if not part then return nil end
+    if part:IsA("Attachment") then return part.WorldPosition end
+    if part:IsA("BasePart") then return part.Position end
+    if part:IsA("Model") then return part:GetPivot().Position end
+end
+-- baca semua papan nama di atas telur dan hewan
+local function scan()
+    local eggList, pets = {}, {}
     for _, root in ipairs({workspace, player.PlayerGui}) do
-        for _, o in ipairs(root:GetDescendants()) do
-            local g = o:IsA("TextLabel") and o:FindFirstAncestorWhichIsA("BillboardGui")
-            local text = g and o.Text:gsub("<[^>]->", "")
-            if g and g.Enabled and text:lower():find("egg%s*$") then
-                local part = g.Adornee or g.Parent
-                local pos
-                if part and part:IsA("Attachment") then pos = part.WorldPosition
-                elseif part and part:IsA("BasePart") then pos = part.Position
-                elseif part and part:IsA("Model") then pos = part:GetPivot().Position end
-                local rarity = "Lain"
-                for _, other in ipairs(g:GetDescendants()) do
-                    if other ~= o and other:IsA("TextLabel") then
-                        local t = other.Text:gsub("<[^>]->", "")
-                        if t:match("^%a+$") then rarity = t end
+        for _, g in ipairs(root:GetDescendants()) do
+            if g:IsA("BillboardGui") and g.Enabled then
+                local rarity, name, income, isEgg
+                for _, o in ipairs(g:GetDescendants()) do
+                    if o:IsA("TextLabel") and o.Visible then
+                        local t = o.Text:gsub("<[^>]->", ""):gsub("^%s+", ""):gsub("%s+$", "")
+                        if COLOR[t] then rarity = t
+                        elseif t:find("/s") then income = number(t)
+                        elseif t:lower():find("egg$") then name, isEgg = t, true
+                        elseif t:match("^%a") then name = name or t end
                     end
                 end
-                if pos and (skip[g] or 0) < os.clock()
-                    and not (base and (pos - base.Position).Magnitude < 60) then
-                    rarities[rarity] = true
-                    if not next(wanted) or wanted[rarity] then
-                        table.insert(found, {gui = g, part = part, pos = pos, name = text, rarity = rarity})
-                    end
+                local part = g.Adornee or g.Parent
+                local pos = rarity and positionOf(part)
+                if pos then
+                    local item = {gui = g, part = part, pos = pos, rarity = rarity,
+                        name = name or "?", income = income or 0}
+                    table.insert(isEgg and eggList or pets, item)
                 end
             end
         end
     end
-    return found
+    return eggList, pets
 end
-local function nearest()
+local function ofPlayer(o)
+    local m = o:FindFirstAncestorWhichIsA("Model")
+    while m do
+        if Players:GetPlayerFromCharacter(m) then return true end
+        m = m:FindFirstAncestorWhichIsA("Model")
+    end
+    return false
+end
+local function nearBase(pos, radius)
+    return base and (pos - base.Position).Magnitude < radius
+end
+local function remember(eggList)
+    local new = false
+    for _, e in ipairs(eggList) do
+        if not zones[e.rarity] and not nearBase(e.pos, 130) then
+            zones[e.rarity], new = {e.pos.X, e.pos.Y, e.pos.Z}, true
+        end
+    end
+    if new then pcall(function() writefile("scfall_zona.json", Http:JSONEncode(zones)) end) end
+end
+-- target: telur, atau hewan di zona telur (bukan di base pemain)
+local function target(kind)
     local _, _, root = character()
+    if not root then return nil end
+    local eggList, pets = scan()
+    remember(eggList)
+    local picked = kind == "egg" and eggPick or petPick
     local best, dist = nil, math.huge
-    for _, e in ipairs(root and eggs() or {}) do
+    for _, e in ipairs(kind == "egg" and eggList or pets) do
+        local ok = (not next(picked) or picked[e.rarity]) and (skip[e.gui] or 0) < os.clock()
+            and not nearBase(e.pos, 130) and not ofPlayer(e.part)
+        if ok and kind == "pet" then
+            ok = e.income >= minIncome
+            local inZone = false
+            for _, egg in ipairs(eggList) do
+                if not nearBase(egg.pos, 130) and (egg.pos - e.pos).Magnitude < 100 then inZone = true break end
+            end
+            ok = ok and inZone
+        end
         local d = (e.pos - root.Position).Magnitude
-        if d < dist then best, dist = e, d end
+        if ok and d < dist then best, dist = e, d end
     end
     return best
+end
+local function hold(position)
+    local char = character()
+    if not char then return end
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {char}
+    local front = position + Vector3.new(0, 0, 5)
+    local hit = workspace:Raycast(front + Vector3.new(0, 6, 0), Vector3.new(0, -60, 0), params)
+    local y = hit and hit.Position.Y + 3 or position.Y + 3
+    front = Vector3.new(front.X, y, front.Z)
+    char:PivotTo(CFrame.lookAt(front, Vector3.new(position.X, y, position.Z)))
+end
+-- ke zona rarity pilihan; jelajahi maju kalau zonanya belum pernah dilihat
+local step = 0
+local function travel(picked)
+    local char, _, root = character()
+    if not char then return end
+    for _, name in ipairs(ORDER) do
+        local z = picked[name] and zones[name]
+        if z then
+            status.Text = "Ke zona " .. name
+            hold(Vector3.new(z[1], z[2], z[3]))
+            task.wait(1.5)
+            return
+        end
+    end
+    local far
+    for _, z in pairs(zones) do
+        local v = Vector3.new(z[1], z[2], z[3])
+        if base and (not far or (v - base.Position).Magnitude > (far - base.Position).Magnitude) then far = v end
+    end
+    if not (base and far) then status.Text = "Set Base, lalu jalan ke zona 1" task.wait(2) return end
+    local direction = (Vector3.new(far.X, 0, far.Z) - Vector3.new(base.Position.X, 0, base.Position.Z)).Unit
+    step = step % 25 + 1
+    local point = base.Position + direction * (step * 150)
+    status.Text = "Mencari zona..."
+    char:PivotTo(CFrame.new(Vector3.new(point.X, far.Y + 15, point.Z)))
+    task.wait(0.1)
+    root.Anchored = true
+    task.wait(1)
+    root.Anchored = false
 end
 local function pickaxe(char)
     for _, box in ipairs({char, player.Backpack}) do
         for _, t in ipairs(box:GetChildren()) do
             local n = t.Name:lower()
-            if t:IsA("Tool") and (n:find("pick") or n:find("axe") or n:find("hammer")) then return t end
+            if t:IsA("Tool") and (n:find("axe") or n:find("pick") or n:find("kapak")) then return t end
         end
     end
-    return player.Backpack:FindFirstChildOfClass("Tool") or char:FindFirstChildOfClass("Tool")
+    -- jangan pakai pentungan di slot 2
+    for _, t in ipairs(player.Backpack:GetChildren()) do
+        local n = t.Name:lower()
+        if t:IsA("Tool") and not (n:find("bat") or n:find("club") or n:find("mace") or n:find(" kg")) then return t end
+    end
 end
 -- ambil monster yang menetas di dekat telur
 local function collect(position)
@@ -129,25 +226,43 @@ local function collect(position)
 end
 
 ---------------- FITUR ----------------
+local picker = Instance.new("ScrollingFrame", main)
+picker.Position, picker.Size = UDim2.fromOffset(-136, 56), UDim2.fromOffset(130, 186)
+picker.BackgroundColor3, picker.Visible, picker.ScrollBarThickness = BG, false, 3
+picker.CanvasSize = UDim2.fromOffset(0, #ORDER * 30 + 8)
+local open
+local function chooser(text, picked)
+    button(text, function()
+        picker.Visible = not (picker.Visible and open == picked)
+        open = picked
+        picker:ClearAllChildren()
+        for i, name in ipairs(ORDER) do
+            local b = make("TextButton", picker, 4 + (i - 1) * 30, 26, i .. ". " .. name, picked[name] and ON or OFF)
+            b.TextColor3, b.TextStrokeTransparency = COLOR[name], 0
+            b.MouseButton1Click:Connect(function()
+                picked[name] = not picked[name] or nil
+                b.BackgroundColor3 = picked[name] and ON or OFF
+            end)
+        end
+    end)
+end
+local function goBase(char)
+    if base then char:PivotTo(base) task.wait(0.6) else status.Text = "Set Base dulu" end
+end
+
+chooser("Zona / Rarity Telur", eggPick)
 toggle("farm", "Auto Break Egg", function(v)
     if not v then return end
     task.spawn(function()
         while state.farm and alive do
             local char, hum = character()
-            local egg = char and nearest()
+            local egg = char and not state.steal and target("egg")
             if egg then
                 status.Text = "Memecahkan: " .. egg.name .. " (" .. egg.rarity .. ")"
-                local position, start = egg.pos, os.clock()
-                local params = RaycastParams.new()
-                params.FilterType = Enum.RaycastFilterType.Exclude
-                params.FilterDescendantsInstances = {char}
+                local start = os.clock()
                 while state.farm and alive and egg.gui:IsDescendantOf(game) and egg.gui.Enabled
                     and os.clock() - start < 12 do
-                    local front = position + Vector3.new(0, 0, 5)
-                    local hit = workspace:Raycast(front + Vector3.new(0, 6, 0), Vector3.new(0, -60, 0), params)
-                    local y = hit and hit.Position.Y + 3 or position.Y
-                    front = Vector3.new(front.X, y, front.Z)
-                    char:PivotTo(CFrame.lookAt(front, Vector3.new(position.X, y, position.Z)))
+                    hold(egg.pos)
                     local tool = pickaxe(char)
                     if tool then
                         if tool.Parent ~= char then hum:EquipTool(tool) end
@@ -155,39 +270,48 @@ toggle("farm", "Auto Break Egg", function(v)
                     end
                     task.wait(0.2)
                 end
-                if state.collect then collect(position) end
-                if state.back and base then char:PivotTo(base) task.wait(0.5) end
                 skip[egg.gui] = os.clock() + 20
-            else
-                status.Text = "Telur tidak ditemukan"
-                task.wait(2)
+            elseif char and not state.steal then
+                travel(eggPick)
             end
-            task.wait(0.1)
+            task.wait(0.2)
         end
     end)
 end)
-local picker = Instance.new("ScrollingFrame", main)
-picker.Position, picker.Size = UDim2.fromOffset(-126, 56), UDim2.fromOffset(120, 186)
-picker.BackgroundColor3, picker.Visible, picker.ScrollBarThickness = BG, false, 3
-button("Pilih Rarity Telur", function()
-    picker.Visible = not picker.Visible
-    if not picker.Visible then return end
-    eggs()
-    picker:ClearAllChildren()
-    local n = 0
-    for name in pairs(rarities) do
-        local b = make("TextButton", picker, 4 + n * 30, 26, name, wanted[name] and ON or OFF)
-        n += 1
-        b.MouseButton1Click:Connect(function()
-            wanted[name] = not wanted[name] or nil
-            b.BackgroundColor3 = wanted[name] and ON or OFF
-        end)
-    end
-    picker.CanvasSize = UDim2.fromOffset(0, n * 30 + 8)
-    status.Text = n == 0 and "Dekati area telur dulu" or "Kosong = semua rarity"
+
+chooser("Rarity Hewan (Steal)", petPick)
+local income = make("TextBox", list, count * 32, 28, "", OFF)
+count += 1
+income.PlaceholderText, income.ClearTextOnFocus = "Min income, mis. 5M (opsional)", false
+on(income.FocusLost, function() minIncome = number(income.Text) end)
+toggle("steal", "Auto Steal Animal", function(v)
+    if not v then return end
+    task.spawn(function()
+        while state.steal and alive do
+            local char = character()
+            local pet = char and target("pet")
+            if pet then
+                status.Text = "Ambil: " .. pet.name .. " (" .. pet.rarity .. ")"
+                hold(pet.pos)
+                task.wait(0.25)
+                for _, o in ipairs(workspace:GetDescendants()) do
+                    if o:IsA("ProximityPrompt") and not ofPlayer(o) then
+                        local pos = positionOf(o.Parent)
+                        if pos and (pos - pet.pos).Magnitude < 12 and fireproximityprompt then
+                            fireproximityprompt(o)
+                        end
+                    end
+                end
+                task.wait(math.max(0.3, 0))
+                skip[pet.gui] = os.clock() + 30
+                goBase(char)
+            elseif char then
+                travel(petPick)
+            end
+            task.wait(0.2)
+        end
+    end)
 end)
-toggle("collect", "Auto Ambil Monster")
-toggle("back", "Auto Pulang ke Base")
 button("Set Base di sini", function()
     local _, _, root = character()
     if root then base = root.CFrame status.Text = "Base disimpan" end
@@ -216,16 +340,34 @@ button("Teleport ke Base", function()
 end)
 toggle("speed", "Speed 80")
 toggle("noclip", "NoClip")
-toggle("esp", "ESP Telur", function(v)
+local function drawEsp()
     for _, h in ipairs(marks) do h:Destroy() end
     marks = {}
-    if not v then return end
-    for i, egg in ipairs(eggs()) do
+    if not state.esp then return end
+    local eggList = scan()
+    for i, e in ipairs(eggList) do
         if i > 30 then break end
-        local h = Instance.new("Highlight", gui)
-        h.Adornee = egg.part:FindFirstAncestorWhichIsA("Model") or egg.part
-        h.FillColor = rgb(255, 220, 0)
-        table.insert(marks, h)
+        if not next(eggPick) or eggPick[e.rarity] then
+            local h = Instance.new("Highlight", gui)
+            h.Adornee = e.part:FindFirstAncestorWhichIsA("Model") or e.part
+            h.FillColor, h.OutlineColor = COLOR[e.rarity], COLOR[e.rarity]
+            local tag = Instance.new("BillboardGui", gui)
+            tag.Name, tag.Adornee, tag.AlwaysOnTop = "ScTag", e.part, true
+            tag.Size, tag.StudsOffset = UDim2.fromOffset(170, 18), Vector3.new(0, 4, 0)
+            local t = make("TextLabel", tag, 0, 18, e.name .. " | " .. e.rarity, BG)
+            t.TextColor3, t.BackgroundTransparency, t.TextStrokeTransparency = COLOR[e.rarity], 1, 0
+            table.insert(marks, h)
+            table.insert(marks, tag)
+        end
+    end
+end
+toggle("esp", "ESP Telur", function()
+    drawEsp()
+end)
+task.spawn(function()
+    while alive do
+        task.wait(3)
+        if state.esp and alive then drawEsp() end
     end
 end)
 toggle("afk", "Anti AFK")
@@ -237,7 +379,7 @@ on(player.Idled, function()
         v:ClickButton2(Vector2.new())
     end)
 end)
-button("Salin data telur", function()
+button("Salin data game", function()
     local _, _, root = character()
     if not (root and setclipboard) then status.Text = "Tidak bisa menyalin" return end
     local out = {}
@@ -245,6 +387,12 @@ button("Salin data telur", function()
         if (o:IsA("Model") or o:IsA("ProximityPrompt")) and #out < 150 then
             local p = o:IsA("Model") and o:GetPivot().Position or (o.Parent:IsA("BasePart") and o.Parent.Position)
             if p and (p - root.Position).Magnitude < 30 then table.insert(out, o.ClassName .. " " .. o:GetFullName()) end
+        end
+    end
+    local eggList, pets = scan()
+    for _, e in ipairs(pets) do
+        if #out < 220 then
+            table.insert(out, "PET " .. e.name .. " | " .. e.rarity .. " | " .. e.income .. " | " .. e.part:GetFullName())
         end
     end
     setclipboard(table.concat(out, "\n"))
